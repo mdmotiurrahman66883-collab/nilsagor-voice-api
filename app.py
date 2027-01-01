@@ -85,3 +85,80 @@ async def video_account():
         }
 
     return response.json()
+class VideoRequest(BaseModel):
+    prompt: str
+    style: str = "2d"
+    duration: int = 5
+    aspect_ratio: str = "16:9"
+
+
+@app.post("/video/generate")
+async def generate_video(data: VideoRequest):
+    api_key = os.getenv("MAGIC_HOUR_API_KEY")
+
+    if not api_key:
+        return {"error": "API key missing"}
+
+    if not data.prompt.strip():
+        return {"error": "Please enter a prompt"}
+
+    if data.duration < 1 or data.duration > 10:
+        return {"error": "Free plan supports up to 10 seconds"}
+
+    if data.style not in ["2d", "3d"]:
+        return {"error": "Style must be 2d or 3d"}
+
+    prompt = (
+        f"{data.style} animated cartoon video. "
+        f"{data.prompt}. "
+        "High quality animation, consistent characters."
+    )
+
+    payload = {
+        "end_seconds": data.duration,
+        "aspect_ratio": data.aspect_ratio,
+        "model": "ltx-2.5",
+        "resolution": "480p",
+        "style": {"prompt": prompt}
+    }
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.post(
+            "https://api.magichour.ai/v1/text-to-video",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json"
+            },
+            json=payload
+        )
+
+    if response.status_code not in [200, 201, 202]:
+        return {
+            "error": "Video generation failed",
+            "details": response.text
+        }
+
+    return response.json()
+
+
+@app.get("/video/status/{project_id}")
+async def video_status(project_id: str):
+    api_key = os.getenv("MAGIC_HOUR_API_KEY")
+
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.get(
+            f"https://api.magichour.ai/v1/video-projects/{project_id}",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Accept": "application/json"
+            }
+        )
+
+    if response.status_code != 200:
+        return {
+            "error": "Could not check video",
+            "status": response.status_code
+        }
+
+    return response.json()
+

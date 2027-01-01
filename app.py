@@ -1,7 +1,7 @@
-
 import os
 import tempfile
 import subprocess
+import shutil
 from pathlib import Path
 from urllib.parse import quote
 
@@ -46,6 +46,23 @@ class VideoRequest(BaseModel):
     aspect_ratio: str = "16:9"
 
 
+class VideoVoiceRequest(BaseModel):
+    project_id: str
+    narration: str
+    voice: str = "bn-BD-NabanitaNeural"
+
+
+def validate_voice(voice):
+    if voice not in [
+        "bn-BD-NabanitaNeural",
+        "bn-BD-PradeepNeural"
+    ]:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported voice"
+        )
+
+
 @app.get("/")
 async def home():
     return {
@@ -60,18 +77,9 @@ async def generate_voice(request: VoiceRequest):
     if not request.text.strip():
         raise HTTPException(status_code=400, detail="Text is required")
 
-    if request.voice not in [
-        "bn-BD-NabanitaNeural",
-        "bn-BD-PradeepNeural"
-    ]:
-        raise HTTPException(status_code=400, detail="Unsupported voice")
+    validate_voice(request.voice)
 
-    temp = tempfile.NamedTemporaryFile(
-        suffix=".mp3",
-        delete=False
-    )
-    temp_path = temp.name
-    temp.close()
+    temp_path = tempfile.mktemp(suffix=".mp3")
 
     try:
         communicate = edge_tts.Communicate(
@@ -215,7 +223,6 @@ def prepare_logo(output_path):
     with Image.open(LOGO_PATH) as image:
         image = image.convert("RGBA")
 
-        # Remove empty transparent margins
         alpha = image.getchannel("A")
         bbox = alpha.getbbox()
 
@@ -258,9 +265,91 @@ def add_logo_to_video(video_path, logo_path, output_path):
     )
 
     if result.returncode != 0:
+        raise RuntimeError(result.stderr or "FFmpeg failed")
+
+
+def add_logo_and_voice(video_path, logo_path, voice_path, output_path):
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+
+    command = [
+        ffmpeg,
+        "-y",
+        "-loglevel", "error",
+        "-stream_loop", "-1",
+        "-i", video_path,
+        "-i", logo_path,
+        "-i", voice_path,
+        "-filter_complex",
+        "[1:v]scale=130:-1,format=rgba,"
+        "colorchannelmixer=aa=0.92[wm];"
+        "[0:v][wm]overlay=W-w-18:18:format=auto[v]",
+        "-map", "[v]",
+        "-map", "2:a:0",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "23",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-shortest",
+        "-movflags", "+faststart",
+        output_path
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
         raise RuntimeError(
-            result.stderr or "FFmpeg logo overlay failed"
+            result.stderr or "FFmpeg voice merge failed"
         )
+
+
+async def get_original_video(project_id, video_path):
+    async with httpx.AsyncClient(timeout=120) as client:
+        response = await client.get(
+            f"{MAGIC_HOUR_URL}/v1/video-projects/{quote(project_id, safe='')}",
+            headers={
+                "Authorization": f"Bearer {API_KEY}",
+                "Accept": "application/json"
+            }
+        )
+
+        if response.status_code != 200:
+            raise HTTPException(
+                status_code=response.status_code,
+                detail=f"Could not retrieve project: {response.text}"
+            )
+
+        data = response.json()
+
+        download_info = data.get("download") or {}
+        download_url = download_info.get("url")
+
+        if not download_url:
+            downloads = data.get("downloads") or []
+            if downloads:
+                download_url = downloads[0].get("url")
+
+        if not download_url:
+            raise HTTPException(
+                status_code=409,
+                detail="Video is not ready for download yet"
+            )
+
+        video_response = await client.get(download_url)
+
+        if video_response.status_code != 200:
+            raise HTTPException(
+                status_code=502,
+                detail="Could not download original video"
+            )
+
+        with open(video_path, "wb") as f:
+            f.write(video_response.content)
 
 
 @app.get("/video/download/{project_id}")
@@ -275,56 +364,10 @@ async def download_video(project_id: str):
     output_path = os.path.join(temp_dir, "nilsagor-ai-video.mp4")
 
     try:
-        async with httpx.AsyncClient(timeout=120) as client:
+        await get_original_video(project_id, video_path)
 
-            # Get video project information
-            response = await client.get(
-                f"{MAGIC_HOUR_URL}/v1/video-projects/{quote(project_id, safe='')}",
-                headers={
-                    "Authorization": f"Bearer {API_KEY}",
-                    "Accept": "application/json"
-                }
-            )
-
-            if response.status_code != 200:
-                raise HTTPException(
-                    status_code=response.status_code,
-                    detail=f"Could not retrieve project: {response.text}"
-                )
-
-            data = response.json()
-
-            # Find completed video download URL
-            download_info = data.get("download") or {}
-            download_url = download_info.get("url")
-
-            if not download_url:
-                downloads = data.get("downloads") or []
-                if downloads:
-                    download_url = downloads[0].get("url")
-
-            if not download_url:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Video is not ready for download yet"
-                )
-
-            # Download original video
-            video_response = await client.get(download_url)
-
-            if video_response.status_code != 200:
-                raise HTTPException(
-                    status_code=502,
-                    detail="Could not download original video"
-                )
-
-            with open(video_path, "wb") as f:
-                f.write(video_response.content)
-
-        # Prepare actual Nilsagor logo
         prepare_logo(logo_path)
 
-        # Overlay logo and create final MP4
         add_logo_to_video(
             video_path,
             logo_path,
@@ -336,19 +379,83 @@ async def download_video(project_id: str):
             media_type="video/mp4",
             filename="Nilsagor-AI-Labs.mp4",
             background=BackgroundTask(
-                lambda: __import__("shutil").rmtree(
-                    temp_dir,
-                    ignore_errors=True
-                )
+                shutil.rmtree,
+                temp_dir,
+                ignore_errors=True
             )
         )
 
     except HTTPException:
-        __import__("shutil").rmtree(temp_dir, ignore_errors=True)
+        shutil.rmtree(temp_dir, ignore_errors=True)
         raise
 
     except Exception as e:
-        __import__("shutil").rmtree(temp_dir, ignore_errors=True)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/video/download-with-voice")
+async def download_video_with_voice(request: VideoVoiceRequest):
+    if not API_KEY:
+        raise HTTPException(status_code=500, detail="API key missing")
+
+    if not request.narration.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Please write your story first"
+        )
+
+    validate_voice(request.voice)
+
+    temp_dir = tempfile.mkdtemp(prefix="nilsagor_voice_video_")
+
+    video_path = os.path.join(temp_dir, "original.mp4")
+    logo_path = os.path.join(temp_dir, "logo.png")
+    voice_path = os.path.join(temp_dir, "voice.mp3")
+    output_path = os.path.join(temp_dir, "nilsagor-voice-video.mp4")
+
+    try:
+        # Download generated cartoon video
+        await get_original_video(
+            request.project_id,
+            video_path
+        )
+
+        # Generate Bengali AI voice from user's story
+        communicate = edge_tts.Communicate(
+            request.narration,
+            request.voice
+        )
+        await communicate.save(voice_path)
+
+        # Prepare Nilsagor logo
+        prepare_logo(logo_path)
+
+        # Combine cartoon, logo and narration
+        add_logo_and_voice(
+            video_path,
+            logo_path,
+            voice_path,
+            output_path
+        )
+
+        return FileResponse(
+            output_path,
+            media_type="video/mp4",
+            filename="Nilsagor-AI-Voice-Video.mp4",
+            background=BackgroundTask(
+                shutil.rmtree,
+                temp_dir,
+                ignore_errors=True
+            )
+        )
+
+    except HTTPException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+
+    except Exception as e:
+        shutil.rmtree(temp_dir, ignore_errors=True)
         raise HTTPException(
             status_code=500,
             detail=str(e)

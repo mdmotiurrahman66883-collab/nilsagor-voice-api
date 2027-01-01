@@ -236,7 +236,7 @@ def add_logo_to_video(video_path, logo_path, output_path):
         "-i", video_path,
         "-i", logo_path,
         "-filter_complex",
-        "[1:v]scale=180:-1,format=rgba,"
+        "[1:v]scale=130:-1,format=rgba,"
         "colorchannelmixer=aa=0.92[wm];"
         "[0:v][wm]overlay=W-w-18:18:format=auto[v]",
         "-map", "[v]",

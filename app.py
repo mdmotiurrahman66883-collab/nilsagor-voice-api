@@ -1,4 +1,3 @@
-
 import os
 import tempfile
 import subprocess
@@ -8,7 +7,7 @@ import edge_tts
 import httpx
 import imageio_ffmpeg
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -57,20 +56,12 @@ async def generate_voice(data: VoiceRequest):
     if data.voice not in voices:
         return {"error": "Invalid voice"}
 
-    temp = tempfile.NamedTemporaryFile(
-        suffix=".mp3",
-        delete=False
-    )
-
+    temp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
     path = temp.name
     temp.close()
 
     try:
-        speech = edge_tts.Communicate(
-            data.text,
-            data.voice
-        )
-
+        speech = edge_tts.Communicate(data.text, data.voice)
         await speech.save(path)
 
         return FileResponse(
@@ -83,7 +74,6 @@ async def generate_voice(data: VoiceRequest):
     except Exception as e:
         if os.path.exists(path):
             os.remove(path)
-
         return {"error": str(e)}
 
 
@@ -95,12 +85,10 @@ async def generate_voice(data: VoiceRequest):
 async def video_account():
 
     api_key = os.getenv("MAGIC_HOUR_API_KEY")
-
     if not api_key:
         return {"error": "Magic Hour API key is missing"}
 
     async with httpx.AsyncClient(timeout=30) as client:
-
         response = await client.get(
             "https://api.magichour.ai/v1/account",
             headers={
@@ -133,7 +121,6 @@ class VideoRequest(BaseModel):
 async def generate_video(data: VideoRequest):
 
     api_key = os.getenv("MAGIC_HOUR_API_KEY")
-
     if not api_key:
         return {"error": "API key missing"}
 
@@ -141,9 +128,7 @@ async def generate_video(data: VideoRequest):
         return {"error": "Please enter a prompt"}
 
     if data.duration < 1 or data.duration > 10:
-        return {
-            "error": "Free plan supports up to 10 seconds"
-        }
+        return {"error": "Free plan supports up to 10 seconds"}
 
     if data.style not in ["2d", "3d"]:
         return {"error": "Style must be 2d or 3d"}
@@ -162,13 +147,10 @@ async def generate_video(data: VideoRequest):
         "aspect_ratio": data.aspect_ratio,
         "model": "ltx-2.5",
         "resolution": "480p",
-        "style": {
-            "prompt": prompt
-        }
+        "style": {"prompt": prompt}
     }
 
     async with httpx.AsyncClient(timeout=90) as client:
-
         response = await client.post(
             "https://api.magichour.ai/v1/text-to-video",
             headers={
@@ -195,14 +177,12 @@ async def generate_video(data: VideoRequest):
 async def video_status(project_id: str):
 
     api_key = os.getenv("MAGIC_HOUR_API_KEY")
-
     if not api_key:
         return {"error": "API key missing"}
 
     safe_id = urllib.parse.quote(project_id, safe="")
 
     async with httpx.AsyncClient(timeout=30) as client:
-
         response = await client.get(
             f"https://api.magichour.ai/v1/video-projects/{safe_id}",
             headers={
@@ -221,65 +201,33 @@ async def video_status(project_id: str):
 
 
 # -------------------------
-# CREATE NIL SAGOR LOGO
+# LOAD THE REAL NIL SAGOR LOGO
 # -------------------------
 
 def create_watermark(path):
-
-    logo = Image.new(
-        "RGBA",
-        (440, 110),
-        (0, 0, 0, 0)
+    # Keep nilsagor-logo.png in the same GitHub folder as app.py.
+    logo_source = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "nilsagor-logo.png"
     )
 
-    draw = ImageDraw.Draw(logo)
-
-    draw.rounded_rectangle(
-        (2, 2, 438, 108),
-        radius=25,
-        fill=(10, 25, 75, 220)
-    )
-
-    draw.ellipse(
-        (12, 14, 98, 96),
-        fill=(255, 255, 255, 255)
-    )
-
-    try:
-        font_big = ImageFont.truetype(
-            "DejaVuSans-Bold.ttf", 30
+    if not os.path.isfile(logo_source):
+        raise FileNotFoundError(
+            "nilsagor-logo.png is missing. Upload it beside app.py in GitHub."
         )
 
-        font_small = ImageFont.truetype(
-            "DejaVuSans-Bold.ttf", 22
-        )
+    with Image.open(logo_source) as logo:
+        logo = logo.convert("RGBA")
 
-    except OSError:
-        font_big = ImageFont.load_default()
-        font_small = ImageFont.load_default()
+        # Trim transparent margins so the logo appears clearly.
+        alpha = logo.getchannel("A")
+        bbox = alpha.getbbox()
+        if bbox:
+            logo = logo.crop(bbox)
 
-    draw.text(
-        (35, 28),
-        "N",
-        fill=(20, 70, 190, 255),
-        font=font_big
-    )
-
-    draw.text(
-        (112, 22),
-        "Nilsagor",
-        fill=(255, 255, 255, 255),
-        font=font_big
-    )
-
-    draw.text(
-        (115, 65),
-        "AI Labs",
-        fill=(255, 210, 40, 255),
-        font=font_small
-    )
-
-    logo.save(path)
+        # Keep original proportions and transparent background.
+        logo.thumbnail((700, 260), Image.Resampling.LANCZOS)
+        logo.save(path, format="PNG")
 
 
 # -------------------------
@@ -287,7 +235,6 @@ def create_watermark(path):
 # -------------------------
 
 def cleanup_files(paths):
-
     for path in paths:
         try:
             if os.path.exists(path):
@@ -297,29 +244,25 @@ def cleanup_files(paths):
 
 
 # -------------------------
-# VIDEO DOWNLOAD + WATERMARK
+# VIDEO DOWNLOAD + REAL LOGO WATERMARK
 # -------------------------
 
 @app.get("/video/download/{project_id}")
 async def download_video(project_id: str):
 
     api_key = os.getenv("MAGIC_HOUR_API_KEY")
-
     if not api_key:
         return {"error": "API key missing"}
 
     files = []
 
     try:
-
         safe_id = urllib.parse.quote(project_id, safe="")
 
         async with httpx.AsyncClient(
             timeout=180,
             follow_redirects=True
         ) as client:
-
-            # Get project status
 
             status_response = await client.get(
                 f"https://api.magichour.ai/v1/video-projects/{safe_id}",
@@ -330,51 +273,33 @@ async def download_video(project_id: str):
             )
 
             if status_response.status_code != 200:
-                return {
-                    "error": "Could not get video status"
-                }
+                return {"error": "Could not get video status"}
 
             video_data = status_response.json()
 
             if video_data.get("status") != "complete":
-                return {
-                    "error": "Video is not ready"
-                }
+                return {"error": "Video is not ready"}
 
-            # Find signed download URL
-
-            download_url = (
-                video_data.get("download", {}).get("url")
-            )
+            download_url = video_data.get("download", {}).get("url")
 
             if not download_url:
                 downloads = video_data.get("downloads", [])
-
                 if downloads:
                     download_url = downloads[0].get("url")
 
             if not download_url:
-                return {
-                    "error": "Download URL not found"
-                }
-
-            # Download original video directly.
-            # Do not modify the signed URL.
+                return {"error": "Download URL not found"}
 
             video_temp = tempfile.NamedTemporaryFile(
                 suffix=".mp4",
                 delete=False
             )
-
             video_path = video_temp.name
             video_temp.close()
             files.append(video_path)
 
-            async with client.stream(
-                "GET",
-                download_url
-            ) as video_response:
-
+            # Do not alter the signed download URL.
+            async with client.stream("GET", download_url) as video_response:
                 if video_response.status_code != 200:
                     return {
                         "error": "Original video download failed",
@@ -385,31 +310,23 @@ async def download_video(project_id: str):
                     async for chunk in video_response.aiter_bytes():
                         f.write(chunk)
 
-        # Create logo file
-
         logo_temp = tempfile.NamedTemporaryFile(
             suffix=".png",
             delete=False
         )
-
         logo_path = logo_temp.name
         logo_temp.close()
         files.append(logo_path)
 
         create_watermark(logo_path)
 
-        # Create final video file
-
         output_temp = tempfile.NamedTemporaryFile(
             suffix=".mp4",
             delete=False
         )
-
         output_path = output_temp.name
         output_temp.close()
         files.append(output_path)
-
-        # FFmpeg watermark processing
 
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -417,28 +334,21 @@ async def download_video(project_id: str):
             ffmpeg,
             "-y",
             "-loglevel", "error",
-
             "-i", video_path,
             "-i", logo_path,
-
             "-filter_complex",
             "[1:v]scale=180:-1,format=rgba,"
-            "colorchannelmixer=aa=0.88[wm];"
-            "[0:v][wm]overlay=W-w-18:18",
-
+            "colorchannelmixer=aa=0.92[wm];"
+            "[0:v][wm]overlay=W-w-18:18:format=auto",
             "-map", "0:v:0",
             "-map", "0:a?",
-
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "23",
             "-pix_fmt", "yuv420p",
-
             "-c:a", "aac",
             "-b:a", "128k",
-
             "-movflags", "+faststart",
-
             output_path
         ]
 
@@ -455,38 +365,22 @@ async def download_video(project_id: str):
                 "details": result.stderr[-1500:]
             }
 
-        if not os.path.exists(output_path):
-            return {
-                "error": "Final video was not created"
-            }
-
-        if os.path.getsize(output_path) == 0:
-            return {
-                "error": "Final video is empty"
-            }
-
-        # Return branded video
+        if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+            return {"error": "Final video was not created"}
 
         return FileResponse(
             output_path,
             media_type="video/mp4",
             filename="Nilsagor-AI-Labs.mp4",
-            background=BackgroundTask(
-                cleanup_files,
-                files
-            )
+            background=BackgroundTask(cleanup_files, files)
         )
 
     except subprocess.TimeoutExpired:
         cleanup_files(files)
-
-        return {
-            "error": "Video processing timed out. Please try again."
-        }
+        return {"error": "Video processing timed out. Please try again."}
 
     except Exception as e:
         cleanup_files(files)
-
         return {
             "error": "Video download or processing failed",
             "details": str(e)

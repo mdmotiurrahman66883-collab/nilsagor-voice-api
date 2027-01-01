@@ -1,4 +1,4 @@
-
+from fastapi.responses import Response
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -161,4 +161,41 @@ async def video_status(project_id: str):
         }
 
     return response.json()
+@app.get("/video/download/{project_id}")
+async def download_video(project_id: str):
+    api_key = os.getenv("MAGIC_HOUR_API_KEY")
 
+    if not api_key:
+        return {"error": "API key missing"}
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        status_response = await client.get(
+            f"https://api.magichour.ai/v1/video-projects/{project_id}",
+            headers={"Authorization": f"Bearer {api_key}"}
+        )
+
+        if status_response.status_code != 200:
+            return {"error": "Could not get video"}
+
+        video_data = status_response.json()
+
+        if video_data.get("status") != "complete":
+            return {"error": "Video is not ready"}
+
+        download_url = video_data.get("download", {}).get("url")
+
+        if not download_url:
+            return {"error": "Download URL not found"}
+
+        video_response = await client.get(download_url)
+
+        if video_response.status_code != 200:
+            return {"error": "Video download failed"}
+
+        return Response(
+            content=video_response.content,
+            media_type="video/mp4",
+            headers={
+                "Content-Disposition": 'attachment; filename="nilsagor-video.mp4"'
+            }
+        )
